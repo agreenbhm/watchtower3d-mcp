@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "watchtower3d-mcp"
+version = "0.1.0"
+description = "Model Context Protocol (MCP) server for the Watchtower 3D Public API v1.8.0"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["mcp", "watchtower", "3d-printing", "model-context-protocol", "bambu", "klipper", "prusalink", "octoprint"]
+dependencies = [
+    "mcp>=2.3.0,<3",
+    "httpx>=0.24.0",
+]
+
+[project.scripts]
+watchtower3d-mcp = "watchtower3d_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/watchtower3d_mcp"]
