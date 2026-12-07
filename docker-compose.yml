@@ -1,12 +1,9 @@
 services:
   watchtower3d-mcp:
-    build: .
-    image: watchtower3d-mcp:latest
-    env_file: .env
-    environment:
-      MCP_TRANSPORT: streamable-http
-      MCP_HOST: 0.0.0.0
-      MCP_PORT: "8000"
+    image: ghcr.io/agreenbhm/watchtower3d-mcp:latest
+    # build: .   # uncomment to build from source instead of pulling
+    container_name: watchtower3d-mcp
+    restart: unless-stopped
+    env_file: .env   # copy .env.example to .env and set WATCHTOWER_URL / WATCHTOWER_API_KEY
     ports:
       - "127.0.0.1:8000:8000"
-    restart: unless-stopped
