@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 from typing import Any
@@ -310,69 +308,21 @@ class TestAllEndpoints(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Retry-After: 8s", str(err))
 
 
-class TestServerRegistration(unittest.TestCase):
-    def test_fastmcp_registers_all_23_tools_5_resources_3_prompts(self) -> None:
-        """Verify server.py imports cleanly and registers every tool, resource, and prompt."""
-        # Provide lightweight stub for mcp if not installed in the test environment
-        created_stubs = False
-        if "mcp" not in sys.modules:
-            created_stubs = True
-            mcp_mod = types.ModuleType("mcp")
-            mcp_server_mod = types.ModuleType("mcp.server")
-            mcp_fastmcp_mod = types.ModuleType("mcp.server.fastmcp")
-            mcp_types_mod = types.ModuleType("mcp.types")
+class TestServerRegistration(unittest.IsolatedAsyncioTestCase):
+    async def test_registers_all_23_tools_5_resources_3_prompts(self) -> None:
+        """Verify server.py registers every tool, resource, and prompt on the real MCPServer."""
+        from watchtower3d_mcp.server import create_server
 
-            class _ToolAnnotations:
-                def __init__(self, **kwargs: Any) -> None:
-                    self.kwargs = kwargs
-
-            class _Context:
-                pass
-
-            class _FastMCP:
-                def __init__(self, **kwargs: Any) -> None:
-                    self.kwargs = kwargs
-                    self.tools: list[str] = []
-                    self.resources: list[str] = []
-                    self.prompts: list[str] = []
-
-                def tool(self, **kwargs: Any):
-                    def decorator(fn):
-                        self.tools.append(fn.__name__)
-                        return fn
-                    return decorator
-
-                def resource(self, uri: str, **kwargs: Any):
-                    def decorator(fn):
-                        self.resources.append(uri)
-                        return fn
-                    return decorator
-
-                def prompt(self, **kwargs: Any):
-                    def decorator(fn):
-                        self.prompts.append(fn.__name__)
-                        return fn
-                    return decorator
-
-            mcp_types_mod.ToolAnnotations = _ToolAnnotations  # type: ignore[attr-defined]
-            mcp_fastmcp_mod.FastMCP = _FastMCP  # type: ignore[attr-defined]
-            mcp_fastmcp_mod.Context = _Context  # type: ignore[attr-defined]
-            sys.modules["mcp"] = mcp_mod
-            sys.modules["mcp.server"] = mcp_server_mod
-            sys.modules["mcp.server.fastmcp"] = mcp_fastmcp_mod
-            sys.modules["mcp.types"] = mcp_types_mod
-
-        try:
-            from watchtower3d_mcp.server import create_server
-
-            server = create_server(WatchtowerConfig(base_url="http://localhost:8080", api_key="wt_test"))
-            self.assertEqual(len(server.tools), 23)
-            self.assertEqual(len(server.resources), 5)
-            self.assertEqual(len(server.prompts), 3)
-        finally:
-            if created_stubs:
-                for mod in ("mcp", "mcp.server", "mcp.server.fastmcp", "mcp.types", "watchtower3d_mcp.server"):
-                    sys.modules.pop(mod, None)
+        server = create_server(WatchtowerConfig(base_url="http://localhost:8080", api_key="wt_test"))
+        tools = await server.list_tools()
+        resources = await server.list_resources()
+        templates = await server.list_resource_templates()
+        prompts = await server.list_prompts()
+        self.assertEqual(len(tools), 23)
+        self.assertEqual(len(resources) + len(templates), 5)
+        self.assertEqual(len(prompts), 3)
+        ping = next(t for t in tools if t.name == "ping")
+        self.assertTrue(ping.annotations.read_only_hint)
 
 
 if __name__ == "__main__":

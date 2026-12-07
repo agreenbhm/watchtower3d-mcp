@@ -1,4 +1,4 @@
-"""FastMCP server wiring for Watchtower 3D Public API v1.8.0."""
+"""MCPServer wiring for Watchtower 3D Public API v1.8.0."""
 
 from __future__ import annotations
 
@@ -10,9 +10,10 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import ToolAnnotations
 
+from . import __version__
 from .client import WatchtowerClient
 from .config import WatchtowerConfig
 from .handlers import WatchtowerHandlers
@@ -64,33 +65,41 @@ class AppContext:
     handlers: WatchtowerHandlers
 
 
-def create_server(
-    config: WatchtowerConfig | None = None,
-    *,
-    host: str = "127.0.0.1",
-    port: int = 8000,
-) -> FastMCP:
-    """Create and configure the Watchtower 3D FastMCP server instance."""
+def create_server(config: WatchtowerConfig | None = None) -> MCPServer:
+    """Create and configure the Watchtower 3D MCP server instance."""
+
+    # mcp 2.x does not inject Context into static (non-templated) resources, so the
+    # lifespan state is also kept here for those handlers. The lifespan runs once per
+    # server process (stdio, and the streamable-HTTP session manager).
+    shared: dict[str, AppContext] = {}
 
     @asynccontextmanager
-    async def lifespan(_server: FastMCP) -> AsyncIterator[AppContext]:
+    async def lifespan(_server: MCPServer) -> AsyncIterator[AppContext]:
         resolved_config = config or WatchtowerConfig.from_env()
         client = WatchtowerClient(resolved_config)
+        app_ctx = AppContext(client=client, handlers=WatchtowerHandlers(client))
+        shared["app"] = app_ctx
         try:
-            yield AppContext(client=client, handlers=WatchtowerHandlers(client))
+            yield app_ctx
         finally:
+            shared.pop("app", None)
             await client.aclose()
 
-    mcp = FastMCP(
+    mcp = MCPServer(
         name="watchtower3d",
+        version=__version__,
         instructions=SERVER_INSTRUCTIONS,
         lifespan=lifespan,
-        host=host,
-        port=port,
     )
 
     def _handlers(ctx: Context) -> WatchtowerHandlers:
         app_ctx: AppContext = ctx.request_context.lifespan_context
+        return app_ctx.handlers
+
+    def _shared_handlers() -> WatchtowerHandlers:
+        app_ctx = shared.get("app")
+        if app_ctx is None:
+            raise RuntimeError("Watchtower client is not initialized (server lifespan not running).")
         return app_ctx.handlers
 
     # ==================================================================
@@ -473,9 +482,9 @@ def create_server(
     # MCP Resources
     # ==================================================================
     @mcp.resource("watchtower://printers", mime_type="application/json")
-    async def resource_printers(ctx: Context) -> str:
+    async def resource_printers() -> str:
         """Live status snapshot of all visible Watchtower 3D printers."""
-        return json.dumps(await _handlers(ctx).list_printers(), indent=2)
+        return json.dumps(await _shared_handlers().list_printers(), indent=2)
 
     @mcp.resource("watchtower://printers/{printer_name}", mime_type="application/json")
     async def resource_printer(printer_name: str, ctx: Context) -> str:
@@ -483,19 +492,19 @@ def create_server(
         return json.dumps(await _handlers(ctx).get_printer(printer_name), indent=2)
 
     @mcp.resource("watchtower://files", mime_type="application/json")
-    async def resource_files(ctx: Context) -> str:
+    async def resource_files() -> str:
         """Printable files currently available in the Watchtower library."""
-        return json.dumps(await _handlers(ctx).list_files(), indent=2)
+        return json.dumps(await _shared_handlers().list_files(), indent=2)
 
     @mcp.resource("watchtower://spools", mime_type="application/json")
-    async def resource_spools(ctx: Context) -> str:
+    async def resource_spools() -> str:
         """Full filament spool inventory and weight totals."""
-        return json.dumps(await _handlers(ctx).list_spools(), indent=2)
+        return json.dumps(await _shared_handlers().list_spools(), indent=2)
 
     @mcp.resource("watchtower://openapi", mime_type="application/json")
-    async def resource_openapi(ctx: Context) -> str:
+    async def resource_openapi() -> str:
         """Watchtower Public API OpenAPI 3.1 specification."""
-        return json.dumps(await _handlers(ctx).get_openapi_spec(), indent=2)
+        return json.dumps(await _shared_handlers().get_openapi_spec(), indent=2)
 
     # ==================================================================
     # MCP Prompts
@@ -562,8 +571,11 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    server = create_server(host=args.host, port=args.port)
-    server.run(transport=args.transport)
+    server = create_server()
+    if args.transport == "stdio":
+        server.run("stdio")
+    else:
+        server.run(args.transport, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
