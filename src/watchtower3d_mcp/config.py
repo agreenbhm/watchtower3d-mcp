@@ -48,7 +48,7 @@ class WatchtowerConfig:
     api_key: str | None = None
     auth_mode: Literal["bearer", "x-api-key"] = "bearer"
     timeout: float = 30.0
-    verify_ssl: bool = True
+    verify_ssl: bool = False
 
     def __post_init__(self) -> None:
         normalized = normalize_base_url(self.base_url)
@@ -77,7 +77,7 @@ class WatchtowerConfig:
             raise WatchtowerConfigError(
                 f"WATCHTOWER_TIMEOUT must be a number, got: {timeout_raw!r}"
             ) from exc
-        verify_ssl = _parse_bool(os.environ.get("WATCHTOWER_VERIFY_SSL"), default=True)
+        verify_ssl = _parse_bool(os.environ.get("WATCHTOWER_VERIFY_SSL"), default=False)
         return cls(
             base_url=raw_url,
             api_key=api_key,

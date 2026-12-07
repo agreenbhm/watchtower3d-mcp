@@ -16,25 +16,119 @@ Model Context Protocol (MCP) server for the **Watchtower 3D Public API v1.8.0**,
 - **3 MCP Prompts**: `farm_status_report`, `filament_inventory_audit`, `safe_printer_recovery`
 - **API-aware error & rate-limit handling**: Surfaces Watchtower `error_code` values (`STALE_JOB`, `CONFIRM_REQUIRED`, `FORCE_REQUIRED`, `IDENTITY_LOCKED`, `DUPLICATE_ORDER`, `INSUFFICIENT_FILAMENT`, etc.) alongside `RateLimit-Limit`, `RateLimit-Remaining`, and `Retry-After` headers.
 
-## Installation
+## Quick Start (Docker)
 
-Requires Python 3.10+.
+A prebuilt multi-arch image (`linux/amd64`, `linux/arm64`) is published to GitHub Container Registry:
 
-```bash
-cd watchtower3d-mcp
-pip install -e .
+```
+ghcr.io/agreenbhm/watchtower3d-mcp:latest
 ```
 
-Or with `uv`:
+It serves MCP over Streamable HTTP on port `8000` at `/mcp`.
+
+### docker run
 
 ```bash
-cd watchtower3d-mcp
-uv sync
+docker run -d --name watchtower3d-mcp --restart unless-stopped \
+  -p 127.0.0.1:8000:8000 \
+  -e WATCHTOWER_URL=http://192.168.1.50:8080 \
+  -e WATCHTOWER_API_KEY=wt_your_32_hex_key \
+  ghcr.io/agreenbhm/watchtower3d-mcp:latest
+```
+
+Or keep settings in a file (see [`.env.example`](.env.example)) and pass `--env-file .env` instead of the `-e` flags.
+
+### docker compose
+
+Create a `docker-compose.yml` (or use the one in this repo):
+
+```yaml
+services:
+  watchtower3d-mcp:
+    image: ghcr.io/agreenbhm/watchtower3d-mcp:latest
+    container_name: watchtower3d-mcp
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      WATCHTOWER_URL: http://192.168.1.50:8080
+      WATCHTOWER_API_KEY: wt_your_32_hex_key
+      # WATCHTOWER_VERIFY_SSL: "true"   # enforce TLS verification (trusted cert only)
+```
+
+```bash
+docker compose up -d
+docker compose logs -f        # "Uvicorn running on http://0.0.0.0:8000"
+docker compose pull && docker compose up -d   # update
+```
+
+### Notes
+
+- `WATCHTOWER_URL` is resolved from inside the container: `localhost` there is the container itself. Use the host's LAN IP/hostname, or `http://host.docker.internal:8080` (on Linux add `--add-host=host.docker.internal:host-gateway` / `extra_hosts`).
+- **The MCP endpoint has no authentication.** Anyone who can reach it can act with your Watchtower API key's scopes. The examples bind to `127.0.0.1`; to expose it on your network, put it behind a reverse proxy that enforces auth and TLS.
+- Images are tagged `latest`, `sha-<commit>`, and `X.Y.Z` for `vX.Y.Z` releases. Pin a version tag for stability.
+
+### Verify
+
+```bash
+curl -s http://127.0.0.1:8000/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
+```
+
+A JSON-RPC result containing `"name":"watchtower3d"` means the server is up. Then call the `ping` tool from your client to confirm Watchtower connectivity and the API key.
+
+### Connect a client
+
+Claude Code:
+
+```bash
+claude mcp add --transport http -s user watchtower3d http://127.0.0.1:8000/mcp
+```
+
+Project `.mcp.json` (Claude Code, Cursor, VS Code):
+
+```json
+{
+  "mcpServers": {
+    "watchtower3d": { "type": "http", "url": "http://127.0.0.1:8000/mcp" }
+  }
+}
+```
+
+Claude Desktop (`claude_desktop_config.json`), via the `mcp-remote` bridge:
+
+```json
+{
+  "mcpServers": {
+    "watchtower3d": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://127.0.0.1:8000/mcp"]
+    }
+  }
+}
+```
+
+### stdio via Docker (no long-running container)
+
+Have the MCP client launch the container per session instead:
+
+```json
+{
+  "mcpServers": {
+    "watchtower3d": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm",
+               "-e", "MCP_TRANSPORT=stdio",
+               "-e", "WATCHTOWER_URL=http://192.168.1.50:8080",
+               "-e", "WATCHTOWER_API_KEY=wt_your_32_hex_key",
+               "ghcr.io/agreenbhm/watchtower3d-mcp:latest"]
+    }
+  }
+}
 ```
 
 ## Configuration
-
-Copy `.env.example` or export environment variables in your MCP client config:
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
@@ -42,12 +136,32 @@ Copy `.env.example` or export environment variables in your MCP client config:
 | `WATCHTOWER_API_KEY` | Yes* | — | API key minted in Watchtower (**My Account → API Keys**, `wt_...`). (*Optional only for key-less `get_openapi_spec`.) |
 | `WATCHTOWER_AUTH_MODE` | No | `bearer` | `bearer` (`Authorization: Bearer ...`) or `x-api-key` (`X-API-Key: ...`). |
 | `WATCHTOWER_TIMEOUT` | No | `30` | HTTP timeout in seconds (`power_on`/`power_off` wait up to 15s for accessory plugs). |
-| `WATCHTOWER_VERIFY_SSL` | No | `true` | Set to `false` for self-signed HTTPS certificates on a local LAN. |
-| `MCP_TRANSPORT` | No | `stdio` | `stdio`, `streamable-http`, or `sse`. |
+| `WATCHTOWER_VERIFY_SSL` | No | `false` | TLS certificate verification for HTTPS Watchtower URLs. Off by default because most LAN installs use self-signed certs; set `true` if yours has a publicly trusted certificate. |
+| `MCP_TRANSPORT` | No | `streamable-http` (Docker) / `stdio` (pip) | `stdio`, `streamable-http`, or `sse`. |
+| `MCP_HOST` | No | `0.0.0.0` (Docker) / `127.0.0.1` (pip) | Bind address for HTTP transports. |
+| `MCP_PORT` | No | `8000` | Bind port for HTTP transports. |
 
-## Client Setup (Claude Desktop / Cursor / VS Code)
+## Building from Source
 
-Add this entry to your MCP client configuration (e.g. `claude_desktop_config.json` or `.cursor/mcp.json`):
+### Docker image
+
+```bash
+git clone https://github.com/agreenbhm/watchtower3d-mcp && cd watchtower3d-mcp
+docker build -t watchtower3d-mcp .
+docker run -d -p 127.0.0.1:8000:8000 --env-file .env watchtower3d-mcp
+```
+
+To build with compose, uncomment `build: .` in `docker-compose.yml` and run `docker compose up -d --build`.
+
+### Python package
+
+Requires Python 3.10+.
+
+```bash
+pip install -e .        # or: uv sync
+```
+
+stdio client config:
 
 ```json
 {
@@ -63,46 +177,18 @@ Add this entry to your MCP client configuration (e.g. `claude_desktop_config.jso
 }
 ```
 
-Or run over Streamable HTTP for remote/LAN MCP clients:
+Or serve Streamable HTTP:
 
 ```bash
 watchtower3d-mcp --transport streamable-http --host 127.0.0.1 --port 8000
 ```
 
-## Running Tests
+### Tests
 
-The test suite uses Python's built-in `unittest` and `httpx.MockTransport` (no live Watchtower instance required):
-
-```bash
-PYTHONPATH=src python3 -m unittest discover -s tests -v
-```
-
-## Docker
-
-The image defaults to `streamable-http` on `0.0.0.0:8000` (endpoint: `/mcp`).
+No live Watchtower instance required (uses `httpx.MockTransport`):
 
 ```bash
-cp .env.example .env   # set WATCHTOWER_URL / WATCHTOWER_API_KEY; remove MCP_TRANSPORT=stdio
-docker compose up -d --build
-# or
-docker build -t watchtower3d-mcp .
-docker run -d -p 127.0.0.1:8000:8000 --env-file .env -e MCP_TRANSPORT=streamable-http watchtower3d-mcp
-```
-
-The HTTP endpoint has no authentication of its own — anyone who can reach it can use your Watchtower API key's scopes. Keep it bound to localhost or behind an authenticating reverse proxy.
-
-stdio mode (MCP client launches the container):
-
-```json
-{
-  "mcpServers": {
-    "watchtower3d": {
-      "command": "docker",
-      "args": ["run", "-i", "--rm", "--env-file", "/path/to/.env",
-               "-e", "MCP_TRANSPORT=stdio", "watchtower3d-mcp"]
-    }
-  }
-}
+pip install -e . && python -m unittest discover -s tests -v
 ```
 
 The source OpenAPI spec is in `docs/openapi.json`.
