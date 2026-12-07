@@ -53,7 +53,7 @@ services:
     environment:
       WATCHTOWER_URL: http://192.168.1.50:8080
       WATCHTOWER_API_KEY: wt_your_32_hex_key
-      # WATCHTOWER_VERIFY_SSL: "false"   # self-signed Watchtower cert
+      # WATCHTOWER_VERIFY_SSL: "true"   # enforce TLS verification (trusted cert only)
 ```
 
 ```bash
@@ -136,7 +136,7 @@ Have the MCP client launch the container per session instead:
 | `WATCHTOWER_API_KEY` | Yes* | — | API key minted in Watchtower (**My Account → API Keys**, `wt_...`). (*Optional only for key-less `get_openapi_spec`.) |
 | `WATCHTOWER_AUTH_MODE` | No | `bearer` | `bearer` (`Authorization: Bearer ...`) or `x-api-key` (`X-API-Key: ...`). |
 | `WATCHTOWER_TIMEOUT` | No | `30` | HTTP timeout in seconds (`power_on`/`power_off` wait up to 15s for accessory plugs). |
-| `WATCHTOWER_VERIFY_SSL` | No | `true` | Set to `false` for self-signed HTTPS certificates on a local LAN. |
+| `WATCHTOWER_VERIFY_SSL` | No | `false` | TLS certificate verification for HTTPS Watchtower URLs. Off by default because most LAN installs use self-signed certs; set `true` if yours has a publicly trusted certificate. |
 | `MCP_TRANSPORT` | No | `streamable-http` (Docker) / `stdio` (pip) | `stdio`, `streamable-http`, or `sse`. |
 | `MCP_HOST` | No | `0.0.0.0` (Docker) / `127.0.0.1` (pip) | Bind address for HTTP transports. |
 | `MCP_PORT` | No | `8000` | Bind port for HTTP transports. |
