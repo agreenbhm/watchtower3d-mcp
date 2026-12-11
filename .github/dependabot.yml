@@ -1,0 +1,8 @@
+# Keeps the SHA-pinned GitHub Actions current. Python dependencies and the base
+# image are handled by .github/workflows/security.yml.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
