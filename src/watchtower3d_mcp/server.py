@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -14,10 +16,13 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import ToolAnnotations
 
 from . import __version__
+from .auth import AuthConfigError, AuthSettings, BearerAuthMiddleware, load_auth_settings
 from .client import WatchtowerClient
 from .config import WatchtowerConfig
 from .handlers import WatchtowerHandlers
 from .models import EventName, OrderItemInput, PrinterCommand, ShippingAddressInput
+
+logger = logging.getLogger("watchtower3d_mcp")
 
 SERVER_INSTRUCTIONS = """\
 Watchtower 3D MCP Server (Public API v1.8.0).
@@ -571,11 +576,39 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    server = create_server()
     if args.transport == "stdio":
-        server.run("stdio")
+        create_server().run("stdio")
+        return
+
+    try:
+        auth = load_auth_settings()
+    except AuthConfigError as exc:
+        print(f"watchtower3d-mcp: {exc}", file=sys.stderr)
+        sys.exit(2)
+    run_http(create_server(), args.transport, args.host, args.port, auth)
+
+
+def run_http(server: MCPServer, transport: str, host: str, port: int, auth: AuthSettings) -> None:
+    """Serve an HTTP transport, wrapped in bearer-token auth unless explicitly disabled."""
+    import uvicorn
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(message)s")
+    logger.setLevel(logging.INFO)
+
+    if transport == "sse":
+        app = server.sse_app(host=host)
     else:
-        server.run(args.transport, host=args.host, port=args.port)
+        app = server.streamable_http_app(host=host)
+
+    if auth.enabled:
+        app = BearerAuthMiddleware(app, auth.tokens)
+        logger.info("Bearer token authentication enabled (%d token(s)).", len(auth.tokens))
+    else:
+        logger.warning(
+            "MCP_AUTH_DISABLED=true: the MCP endpoint is UNAUTHENTICATED. Anyone who can reach it "
+            "can act with your Watchtower API key. Only use this behind an authenticating proxy."
+        )
+    uvicorn.run(app, host=host, port=port, log_level="info")
 
 
 if __name__ == "__main__":

@@ -24,7 +24,11 @@ A prebuilt multi-arch image (`linux/amd64`, `linux/arm64`) is published to GitHu
 ghcr.io/agreenbhm/watchtower3d-mcp:latest
 ```
 
-It serves MCP over Streamable HTTP on port `8000` at `/mcp`.
+It serves MCP over Streamable HTTP on port `8000` at `/mcp`, protected by a bearer token you choose. **The server will not start without one.** Generate it once and keep it; your MCP clients need the same value:
+
+```bash
+openssl rand -hex 32
+```
 
 ### docker run
 
@@ -33,6 +37,7 @@ docker run -d --name watchtower3d-mcp --restart unless-stopped \
   -p 127.0.0.1:8000:8000 \
   -e WATCHTOWER_URL=http://192.168.1.50:8080 \
   -e WATCHTOWER_API_KEY=wt_your_32_hex_key \
+  -e MCP_AUTH_TOKEN=CHANGE_ME_generated_token \
   ghcr.io/agreenbhm/watchtower3d-mcp:latest
 ```
 
@@ -53,6 +58,7 @@ services:
     environment:
       WATCHTOWER_URL: http://192.168.1.50:8080
       WATCHTOWER_API_KEY: wt_your_32_hex_key
+      MCP_AUTH_TOKEN: CHANGE_ME_generated_token
       # WATCHTOWER_VERIFY_SSL: "true"   # enforce TLS verification (trusted cert only)
 ```
 
@@ -65,33 +71,40 @@ docker compose pull && docker compose up -d   # update
 ### Notes
 
 - `WATCHTOWER_URL` is resolved from inside the container: `localhost` there is the container itself. Use the host's LAN IP/hostname, or `http://host.docker.internal:8080` (on Linux add `--add-host=host.docker.internal:host-gateway` / `extra_hosts`).
-- **The MCP endpoint has no authentication.** Anyone who can reach it can act with your Watchtower API key's scopes. The examples bind to `127.0.0.1`; to expose it on your network, put it behind a reverse proxy that enforces auth and TLS.
+- **Authentication**: every request must send `Authorization: Bearer <MCP_AUTH_TOKEN>`; anything else gets `401`. Anyone holding the token can act with your Watchtower API key's scopes, so treat it like a password. The token travels in a header, so put TLS (a reverse proxy) in front if clients connect over the network. To rotate, set `MCP_AUTH_TOKEN=new,old`, update clients, then drop `old`. To keep the token out of the environment, mount it as a file and set `MCP_AUTH_TOKEN_FILE` (e.g. a Docker/compose secret at `/run/secrets/mcp_token`).
+- `MCP_AUTH_DISABLED=true` turns authentication off. Use it only when an upstream reverse proxy already authenticates every request.
 - Images are tagged `latest`, `sha-<commit>`, and `X.Y.Z` for `vX.Y.Z` releases. Pin a version tag for stability.
 
 ### Verify
 
 ```bash
 curl -s http://127.0.0.1:8000/mcp \
+  -H "Authorization: Bearer $MCP_AUTH_TOKEN" \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
 ```
 
-A JSON-RPC result containing `"name":"watchtower3d"` means the server is up. Then call the `ping` tool from your client to confirm Watchtower connectivity and the API key.
+A JSON-RPC result containing `"name":"watchtower3d"` means the server is up (`401` means the token is missing or wrong). Then call the `ping` tool from your client to confirm Watchtower connectivity and the API key.
 
 ### Connect a client
 
 Claude Code:
 
 ```bash
-claude mcp add --transport http -s user watchtower3d http://127.0.0.1:8000/mcp
+claude mcp add --transport http -s user watchtower3d http://127.0.0.1:8000/mcp \
+  --header "Authorization: Bearer CHANGE_ME_generated_token"
 ```
 
-Project `.mcp.json` (Claude Code, Cursor, VS Code):
+Project `.mcp.json` (Claude Code expands `${VAR}` from your environment, so the token stays out of the file):
 
 ```json
 {
   "mcpServers": {
-    "watchtower3d": { "type": "http", "url": "http://127.0.0.1:8000/mcp" }
+    "watchtower3d": {
+      "type": "http",
+      "url": "http://127.0.0.1:8000/mcp",
+      "headers": { "Authorization": "Bearer ${WATCHTOWER_MCP_TOKEN}" }
+    }
   }
 }
 ```
@@ -103,7 +116,9 @@ Claude Desktop (`claude_desktop_config.json`), via the `mcp-remote` bridge:
   "mcpServers": {
     "watchtower3d": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "http://127.0.0.1:8000/mcp"]
+      "args": ["-y", "mcp-remote", "http://127.0.0.1:8000/mcp",
+               "--header", "Authorization:${AUTH_HEADER}"],
+      "env": { "AUTH_HEADER": "Bearer CHANGE_ME_generated_token" }
     }
   }
 }
@@ -111,7 +126,7 @@ Claude Desktop (`claude_desktop_config.json`), via the `mcp-remote` bridge:
 
 ### stdio via Docker (no long-running container)
 
-Have the MCP client launch the container per session instead:
+Have the MCP client launch the container per session instead (no network listener, so no token needed):
 
 ```json
 {
@@ -137,6 +152,9 @@ Have the MCP client launch the container per session instead:
 | `WATCHTOWER_AUTH_MODE` | No | `bearer` | `bearer` (`Authorization: Bearer ...`) or `x-api-key` (`X-API-Key: ...`). |
 | `WATCHTOWER_TIMEOUT` | No | `30` | HTTP timeout in seconds (`power_on`/`power_off` wait up to 15s for accessory plugs). |
 | `WATCHTOWER_VERIFY_SSL` | No | `false` | TLS certificate verification for HTTPS Watchtower URLs. Off by default because most LAN installs use self-signed certs; set `true` if yours has a publicly trusted certificate. |
+| `MCP_AUTH_TOKEN` | Yes (HTTP) | — | Bearer token clients must send (`Authorization: Bearer ...`). Min 16 chars; comma-separate several for rotation. Not used for stdio. |
+| `MCP_AUTH_TOKEN_FILE` | No | — | Read the token(s) from this file instead (Docker secrets). |
+| `MCP_AUTH_DISABLED` | No | `false` | `true` disables HTTP authentication. Only behind an authenticating proxy. |
 | `MCP_TRANSPORT` | No | `streamable-http` (Docker) / `stdio` (pip) | `stdio`, `streamable-http`, or `sse`. |
 | `MCP_HOST` | No | `0.0.0.0` (Docker) / `127.0.0.1` (pip) | Bind address for HTTP transports. |
 | `MCP_PORT` | No | `8000` | Bind port for HTTP transports. |
@@ -191,7 +209,7 @@ stdio client config:
 Or serve Streamable HTTP:
 
 ```bash
-watchtower3d-mcp --transport streamable-http --host 127.0.0.1 --port 8000
+MCP_AUTH_TOKEN=$(openssl rand -hex 32) watchtower3d-mcp --transport streamable-http --host 127.0.0.1 --port 8000
 ```
 
 ### Tests
