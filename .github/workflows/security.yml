@@ -1,0 +1,210 @@
+name: Security
+
+# Daily scan of the published image. If fixable HIGH/CRITICAL vulnerabilities are
+# found: upgrade the affected Python dependencies in requirements.lock, rebuild from
+# a fresh base image (picks up OS fixes), re-scan, then bump the patch version, tag,
+# create a GitHub release and publish the image via release.yml.
+# If the rebuilt image is still vulnerable, open (or update) an issue instead.
+
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Remediate and release even if the published image scans clean
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-remediation
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    outputs:
+      fixable: ${{ steps.report.outputs.fixable }}
+      python_packages: ${{ steps.report.outputs.python_packages }}
+      summary: ${{ steps.report.outputs.summary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Trivy scan of published image (JSON)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          image-ref: ${{ env.IMAGE }}:latest
+          format: json
+          output: trivy.json
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Trivy scan of published image (SARIF)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          image-ref: ${{ env.IMAGE }}:latest
+          format: sarif
+          output: trivy.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          skip-setup-trivy: true
+      - name: Upload to code scanning
+        if: always() && hashFiles('trivy.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy.sarif
+          category: published-image
+      - name: Summarize
+        id: report
+        run: |
+          python3 scripts/vuln_report.py trivy.json --summary before.md \
+            --title "Found in ${IMAGE}:latest"
+          { echo "summary<<__SUMMARY__"; cat before.md; echo "__SUMMARY__"; } >> "$GITHUB_OUTPUT"
+
+  remediate:
+    needs: scan
+    if: needs.scan.outputs.fixable == 'true' || inputs.force
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Upgrade vulnerable Python dependencies in lock
+        env:
+          PKGS: ${{ needs.scan.outputs.python_packages }}
+        run: |
+          args=()
+          for p in $PKGS; do args+=(--upgrade-package "$p"); done
+          if [ ${#args[@]} -gt 0 ]; then
+            uv pip compile pyproject.toml --universal --python-version 3.12 --generate-hashes \
+              -o requirements.lock "${args[@]}"
+          fi
+          git diff --stat requirements.lock
+
+      - name: Test with updated lock
+        run: |
+          pip install --require-hashes -r requirements.lock
+          pip install --no-deps -e .
+          python -m unittest discover -s tests -v
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Rebuild (fresh base + OS packages)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          pull: true
+          no-cache: true
+          load: true
+          tags: watchtower3d-mcp:remediated
+      - name: Re-scan rebuilt image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: watchtower3d-mcp:remediated
+          format: json
+          output: trivy-after.json
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Verify remediation
+        id: verify
+        run: |
+          python3 scripts/vuln_report.py trivy-after.json --summary after.md \
+            --title "After remediation" --fail-on-fixable
+
+      - name: Open issue (remediation incomplete)
+        if: failure() && steps.verify.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Unresolved fixable vulnerabilities in ${IMAGE}"
+          {
+            cat after.md
+            echo
+            echo "Automatic remediation (lock upgrade + fresh rebuild) did not clear these."
+            echo "The fix may need a dependency version outside the ranges in pyproject.toml, or a newer base image."
+            echo
+            echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } > issue.md
+          num=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+                  --search "\"$title\" in:title" --json number -q '.[0].number')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body-file issue.md
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file issue.md
+          fi
+
+      - name: Bump version, commit, tag, push
+        id: release
+        env:
+          PKGS: ${{ needs.scan.outputs.python_packages }}
+        run: |
+          version=$(python3 scripts/bump_version.py)
+          tag="v${version}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pyproject.toml src/watchtower3d_mcp/__init__.py requirements.lock
+          {
+            echo "security: release ${tag} with vulnerability fixes"
+            echo
+            [ -n "$PKGS" ] && echo "Upgraded Python packages: ${PKGS}"
+            echo "Rebuilt on the latest base image with current Debian security updates."
+          } > commit-msg.txt
+          git commit -F commit-msg.txt
+          git tag -a "$tag" -m "$tag (automated security release)"
+          git push origin HEAD:main "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          BEFORE: ${{ needs.scan.outputs.summary }}
+        run: |
+          {
+            echo "Automated security release."
+            echo
+            printf '%s\n\n' "$BEFORE"
+            cat after.md
+          } > notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$TAG (security)" --notes-file notes.md
+
+  release:
+    needs: remediate
+    uses: ./.github/workflows/release.yml
+    with:
+      ref: ${{ needs.remediate.outputs.tag }}
+    permissions:
+      contents: write
+      packages: write
+      security-events: write
+    secrets: inherit

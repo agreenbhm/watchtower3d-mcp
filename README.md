@@ -141,6 +141,17 @@ Have the MCP client launch the container per session instead:
 | `MCP_HOST` | No | `0.0.0.0` (Docker) / `127.0.0.1` (pip) | Bind address for HTTP transports. |
 | `MCP_PORT` | No | `8000` | Bind port for HTTP transports. |
 
+## Releases & Vulnerability Scanning
+
+- **Release pipeline** ([`release.yml`](.github/workflows/release.yml)): every PR, push to `main` and `vX.Y.Z` tag runs tests, builds the image from a fresh base, and scans it with [Trivy](https://trivy.dev). Fixable HIGH/CRITICAL findings fail the build, and nothing is published. Pushes to `main` publish `:latest`; tags also publish `:X.Y.Z` / `:X.Y` and create a GitHub release.
+- **Daily scan** ([`security.yml`](.github/workflows/security.yml), also runnable manually): scans the published `:latest`. If fixable HIGH/CRITICAL vulnerabilities are found, it upgrades the affected Python packages in `requirements.lock`, rebuilds on the latest base image with current Debian security updates, re-scans, then bumps the patch version, tags, and releases. If the rebuild is still vulnerable (e.g. the fix needs a version outside `pyproject.toml`'s ranges), it opens an issue instead.
+- Findings are uploaded to the repository's **Security → Code scanning** tab.
+- Runtime dependencies are pinned with hashes in `requirements.lock`. After changing dependencies in `pyproject.toml`, regenerate it:
+
+  ```bash
+  uv pip compile pyproject.toml --universal --python-version 3.12 --generate-hashes -o requirements.lock
+  ```
+
 ## Building from Source
 
 ### Docker image
@@ -158,7 +169,7 @@ To build with compose, uncomment `build: .` in `docker-compose.yml` and run `doc
 Requires Python 3.10+.
 
 ```bash
-pip install -e .        # or: uv sync
+pip install --require-hashes -r requirements.lock && pip install --no-deps -e .   # or: pip install -e .
 ```
 
 stdio client config:
@@ -188,7 +199,7 @@ watchtower3d-mcp --transport streamable-http --host 127.0.0.1 --port 8000
 No live Watchtower instance required (uses `httpx.MockTransport`):
 
 ```bash
-pip install -e . && python -m unittest discover -s tests -v
+python -m unittest discover -s tests -v
 ```
 
 The source OpenAPI spec is in `docs/openapi.json`.
