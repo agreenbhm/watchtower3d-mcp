@@ -13,6 +13,7 @@ keywords = ["mcp", "watchtower", "3d-printing", "model-context-protocol", "bambu
 dependencies = [
     "mcp>=2.3.0,<3",
     "httpx>=0.24.0",
+    "pyjwt[crypto]>=2.10.0,<3",
 ]
 
 [project.scripts]

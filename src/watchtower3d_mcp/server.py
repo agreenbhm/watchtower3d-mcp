@@ -17,6 +17,7 @@ from mcp.types import ToolAnnotations
 
 from . import __version__
 from .auth import AuthConfigError, AuthSettings, BearerAuthMiddleware, load_auth_settings
+from .oauth import OAuthValidator
 from .client import WatchtowerClient
 from .config import WatchtowerConfig
 from .handlers import WatchtowerHandlers
@@ -601,8 +602,16 @@ def run_http(server: MCPServer, transport: str, host: str, port: int, auth: Auth
         app = server.streamable_http_app(host=host)
 
     if auth.enabled:
-        app = BearerAuthMiddleware(app, auth.tokens)
-        logger.info("Bearer token authentication enabled (%d token(s)).", len(auth.tokens))
+        oauth = OAuthValidator(auth.oauth) if auth.oauth else None
+        app = BearerAuthMiddleware(app, auth.tokens, oauth)
+        if auth.tokens:
+            logger.info("Static bearer token authentication enabled (%d token(s)).", len(auth.tokens))
+        if auth.oauth:
+            logger.info(
+                "OAuth enabled: issuer=%s audience=%s resource=%s required_scopes=%s",
+                auth.oauth.issuer, ",".join(auth.oauth.audiences), auth.oauth.resource_url,
+                " ".join(auth.oauth.required_scopes) or "(none)",
+            )
     else:
         logger.warning(
             "MCP_AUTH_DISABLED=true: the MCP endpoint is UNAUTHENTICATED. Anyone who can reach it "
